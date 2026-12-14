@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 """Export Reddit final tone labels from filled annotator_a (ML/agent pass).
 
-Does not wait on annotator_b. Source of truth for the label is annotator_a on
-data/annotation/reddit_for_annotation.csv (Claude Sonnet batch labels plus any
-A-column corrections already present). Record body/metadata come from
-reddit_prelabeled.jsonl when available, else the annotation CSV.
+Does not wait on annotator_b. The final column is simply ``label`` (no
+label_source / annotator_* / final_label duplicates). Source of the value is
+annotator_a on the annotation sheet; record body/metadata come from
+reddit_prelabeled.jsonl when available.
 """
 
 from __future__ import annotations
@@ -19,6 +19,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 VALID = frozenset({"positive", "neutral", "negative"})
 
+# Flat CSV for inspection / sheets
 CSV_FIELDS = [
     "id",
     "thread_id",
@@ -27,12 +28,30 @@ CSV_FIELDS = [
     "score",
     "text_clean",
     "label",
-    "label_source",
     "label_suggestion",
     "suggestion_confidence",
     "suggestion_model",
-    "annotator_a",
     "platform",
+]
+
+# Full JSONL record (clean final schema)
+JSONL_FIELDS = [
+    "id",
+    "platform",
+    "record_type",
+    "thread_id",
+    "parent_id",
+    "created_utc",
+    "subreddit",
+    "score",
+    "permalink",
+    "query_matched",
+    "text_raw",
+    "text_clean",
+    "label_suggestion",
+    "suggestion_confidence",
+    "suggestion_model",
+    "label",
 ]
 
 LAYA_FIELDS = ["text", "label", "thread_id", "id"]
@@ -117,7 +136,9 @@ def main(argv: list[str] | None = None) -> int:
                 "parent_id": base.get("parent_id"),
                 "created_utc": base.get("created_utc"),
                 "subreddit": row.get("subreddit") or base.get("subreddit") or "",
-                "score": row.get("score") if row.get("score") not in (None, "") else base.get("score"),
+                "score": row.get("score")
+                if row.get("score") not in (None, "")
+                else base.get("score"),
                 "permalink": base.get("permalink") or "",
                 "query_matched": base.get("query_matched") or "",
                 "text_raw": base.get("text_raw") or text,
@@ -131,12 +152,7 @@ def main(argv: list[str] | None = None) -> int:
                 "suggestion_model": row.get("suggestion_model")
                 or base.get("suggestion_model")
                 or "",
-                "annotator_a": label,
-                "annotator_b": (row.get("annotator_b") or "").strip(),
-                "adjudicated_label": (row.get("adjudicated_label") or "").strip(),
                 "label": label,
-                "final_label": label,
-                "label_source": "annotator_a",
             }
             final_rows.append(out)
 
@@ -146,13 +162,21 @@ def main(argv: list[str] | None = None) -> int:
 
     with args.out_jsonl.open("w", encoding="utf-8") as f:
         for rec in final_rows:
-            f.write(json.dumps(rec, ensure_ascii=False) + "\n")
+            f.write(
+                json.dumps(
+                    {k: rec.get(k) for k in JSONL_FIELDS},
+                    ensure_ascii=False,
+                )
+                + "\n"
+            )
 
     with args.out_csv.open("w", encoding="utf-8", newline="") as f:
         writer = csv.DictWriter(f, fieldnames=CSV_FIELDS, extrasaction="ignore")
         writer.writeheader()
         for rec in final_rows:
-            writer.writerow({k: rec.get(k, "") if rec.get(k) is not None else "" for k in CSV_FIELDS})
+            writer.writerow(
+                {k: rec.get(k, "") if rec.get(k) is not None else "" for k in CSV_FIELDS}
+            )
 
     with args.out_laya_csv.open("w", encoding="utf-8", newline="") as f:
         writer = csv.DictWriter(f, fieldnames=LAYA_FIELDS)
@@ -170,6 +194,8 @@ def main(argv: list[str] | None = None) -> int:
     counts = Counter(r["label"] for r in final_rows)
     print(f"wrote {len(final_rows)} rows (skipped {skipped})")
     print(f"  labels: {dict(counts)}")
+    print(f"  JSONL fields: {JSONL_FIELDS}")
+    print(f"  CSV fields:   {CSV_FIELDS}")
     print(f"  JSONL: {args.out_jsonl}")
     print(f"  CSV:   {args.out_csv}")
     print(f"  Laya:  {args.out_laya_csv}")
