@@ -11,6 +11,7 @@ type Stats = {
   disagreements: number;
   pending_a: number;
   pending_b: number;
+  pending_adjudication?: number;
   storage?: string;
 };
 
@@ -20,11 +21,23 @@ type UndoEntry = {
   previous: string;
 };
 
-async function api<T>(path: string, options?: RequestInit): Promise<T> {
-  const res = await fetch(path, {
-    headers: { "Content-Type": "application/json" },
-    ...options,
-  });
+const TOKEN_KEY = "phvp_annotation_token";
+
+function authHeaders(token: string): HeadersInit {
+  return token ? { Authorization: `Bearer ${token}` } : {};
+}
+
+async function api<T>(
+  path: string,
+  options?: RequestInit & { token?: string }
+): Promise<T> {
+  const { token = "", ...rest } = options || {};
+  const headers: HeadersInit = {
+    "Content-Type": "application/json",
+    ...authHeaders(token),
+    ...(rest.headers || {}),
+  };
+  const res = await fetch(path, { ...rest, headers });
   const data = await res.json().catch(() => ({}));
   if (!res.ok) throw new Error((data as { error?: string }).error || res.statusText);
   return data as T;
@@ -41,29 +54,54 @@ export default function Annotator() {
   const [status, setStatus] = useState("");
   const [busy, setBusy] = useState(false);
   const [guideOpen, setGuideOpen] = useState(false);
+  const [token, setToken] = useState("");
+  const [tokenDraft, setTokenDraft] = useState("");
+  const [authRequired, setAuthRequired] = useState(false);
   const undoStack = useRef<UndoEntry[]>([]);
   const touchStartX = useRef<number | null>(null);
+  const queueGen = useRef(0);
+  const busyRef = useRef(false);
 
   const roleField = ROLE_FIELDS[role];
   const activeLabel = record?.[roleField] || "";
 
+  useEffect(() => {
+    busyRef.current = busy;
+  }, [busy]);
+
+  useEffect(() => {
+    const saved = sessionStorage.getItem(TOKEN_KEY) || "";
+    if (saved) {
+      setToken(saved);
+      setTokenDraft(saved);
+    }
+    api<{ write_auth_required: boolean }>("/api/auth-status")
+      .then((s) => setAuthRequired(s.write_auth_required))
+      .catch(() => setAuthRequired(true));
+  }, []);
+
   const progressPct = useMemo(() => {
     if (!stats || !stats.total) return 0;
-    const done =
-      role === "a"
-        ? stats.annotator_a_done
-        : role === "b"
-          ? stats.annotator_b_done
-          : stats.total - (stats.pending_a + stats.pending_b) / 2;
-    return Math.round((Number(done) / stats.total) * 100);
+    if (role === "a") {
+      return Math.round((stats.annotator_a_done / stats.total) * 100);
+    }
+    if (role === "b") {
+      return Math.round((stats.annotator_b_done / stats.total) * 100);
+    }
+    const disagreements = stats.disagreements || 0;
+    if (disagreements === 0) return 100;
+    const pending = stats.pending_adjudication ?? 0;
+    const resolved = Math.max(0, disagreements - pending);
+    return Math.round((resolved / disagreements) * 100);
   }, [stats, role]);
 
   const loadRecord = useCallback(
-    async (id: string) => {
+    async (id: string, gen: number) => {
       const data = await api<{
         record: RecordRow;
         position: { index: number; total: number };
       }>(`/api/record/${encodeURIComponent(id)}?role=${role}&filter=${filter}`);
+      if (gen !== queueGen.current) return;
       setRecord(data.record);
       setCurrentId(data.record.id);
       setPosition(data.position);
@@ -71,36 +109,46 @@ export default function Annotator() {
     [role, filter]
   );
 
-  const loadFirst = useCallback(async () => {
-    const nav = await api<{ id: string | null }>(
-      `/api/navigate?role=${role}&filter=${filter}&direction=1`
-    );
-    if (!nav.id) {
-      setCurrentId(null);
-      setRecord(null);
-      setPosition({ index: 0, total: 0 });
-      setStatus("Queue empty for this role/filter.");
-      return;
-    }
-    await loadRecord(nav.id);
-  }, [role, filter, loadRecord]);
+  const loadFirst = useCallback(
+    async (gen: number) => {
+      const nav = await api<{ id: string | null }>(
+        `/api/navigate?role=${role}&filter=${filter}&direction=1`
+      );
+      if (gen !== queueGen.current) return;
+      if (!nav.id) {
+        setCurrentId(null);
+        setRecord(null);
+        setPosition({ index: 0, total: 0 });
+        setStatus("Queue empty for this role/filter.");
+        return;
+      }
+      await loadRecord(nav.id, gen);
+    },
+    [role, filter, loadRecord]
+  );
 
-  const refreshStats = useCallback(async () => {
+  const refreshStats = useCallback(async (gen?: number) => {
     const s = await api<Stats>("/api/stats");
+    if (gen != null && gen !== queueGen.current) return;
     setStats(s);
   }, []);
 
   useEffect(() => {
+    const gen = ++queueGen.current;
     let cancelled = false;
     (async () => {
       try {
         setBusy(true);
-        await Promise.all([refreshStats(), loadFirst()]);
-        if (!cancelled) setStatus("");
+        setCurrentId(null);
+        setRecord(null);
+        await Promise.all([refreshStats(gen), loadFirst(gen)]);
+        if (!cancelled && gen === queueGen.current) setStatus("");
       } catch (err) {
-        if (!cancelled) setStatus(String(err instanceof Error ? err.message : err));
+        if (!cancelled && gen === queueGen.current) {
+          setStatus(String(err instanceof Error ? err.message : err));
+        }
       } finally {
-        if (!cancelled) setBusy(false);
+        if (!cancelled && gen === queueGen.current) setBusy(false);
       }
     })();
     return () => {
@@ -112,8 +160,14 @@ export default function Annotator() {
     label: Label | "",
     { advance = true }: { advance?: boolean } = {}
   ) => {
-    if (!currentId || busy) return;
+    if (!currentId || busyRef.current) return;
+    if (authRequired && !token) {
+      setStatus("Enter the annotation token to save labels.");
+      return;
+    }
     const previous = record?.[roleField] || "";
+    const labeledId = currentId;
+    const labeledRole = role;
     setBusy(true);
     setStatus("Saving…");
     try {
@@ -123,45 +177,53 @@ export default function Annotator() {
         next_id: string | null;
       }>("/api/label", {
         method: "POST",
+        token,
         body: JSON.stringify({
-          id: currentId,
-          role,
+          id: labeledId,
+          role: labeledRole,
           label,
           advance,
           filter,
         }),
       });
-      undoStack.current.push({ id: currentId, role, previous });
+      undoStack.current.push({ id: labeledId, role: labeledRole, previous });
       if (undoStack.current.length > 40) undoStack.current.shift();
       setStats(data.stats);
       setStatus(label ? `Saved ${label}` : "Cleared");
+      const gen = queueGen.current;
       if (advance) {
-        if (data.next_id) await loadRecord(data.next_id);
-        else await loadFirst();
-      } else if (data.record) {
+        if (data.next_id) await loadRecord(data.next_id, gen);
+        else await loadFirst(gen);
+      } else if (data.record && gen === queueGen.current) {
         setRecord(data.record);
       }
     } catch (err) {
-      setStatus(String(err instanceof Error ? err.message : err));
+      const msg = String(err instanceof Error ? err.message : err);
+      setStatus(msg);
+      if (/unauthorized/i.test(msg)) {
+        setAuthRequired(true);
+      }
     } finally {
       setBusy(false);
     }
   };
 
   const navigate = async (direction: number) => {
-    if (busy) return;
+    if (busyRef.current) return;
     setBusy(true);
+    const gen = queueGen.current;
     try {
       const nav = await api<{ id: string | null }>(
         `/api/navigate?role=${role}&filter=${filter}&current=${encodeURIComponent(
           currentId || ""
         )}&direction=${direction}`
       );
+      if (gen !== queueGen.current) return;
       if (!nav.id) {
         setStatus(direction > 0 ? "End of queue" : "Start of queue");
         return;
       }
-      await loadRecord(nav.id);
+      await loadRecord(nav.id, gen);
       setStatus("");
     } catch (err) {
       setStatus(String(err instanceof Error ? err.message : err));
@@ -171,9 +233,18 @@ export default function Annotator() {
   };
 
   const undo = async () => {
+    if (busyRef.current) {
+      setStatus("Wait for the current save to finish");
+      return;
+    }
     const entry = undoStack.current.pop();
-    if (!entry || busy) {
+    if (!entry) {
       setStatus("Nothing to undo");
+      return;
+    }
+    if (authRequired && !token) {
+      undoStack.current.push(entry);
+      setStatus("Enter the annotation token to undo.");
       return;
     }
     setBusy(true);
@@ -182,6 +253,7 @@ export default function Annotator() {
       if (entry.role !== role) setRole(entry.role);
       await api("/api/label", {
         method: "POST",
+        token,
         body: JSON.stringify({
           id: entry.id,
           role: entry.role,
@@ -190,13 +262,47 @@ export default function Annotator() {
           filter: "all",
         }),
       });
-      await refreshStats();
-      await loadRecord(entry.id);
+      const gen = queueGen.current;
+      await refreshStats(gen);
+      await loadRecord(entry.id, gen);
       setStatus("Undone");
     } catch (err) {
+      undoStack.current.push(entry);
       setStatus(String(err instanceof Error ? err.message : err));
     } finally {
       setBusy(false);
+    }
+  };
+
+  const saveToken = () => {
+    const next = tokenDraft.trim();
+    setToken(next);
+    if (next) sessionStorage.setItem(TOKEN_KEY, next);
+    else sessionStorage.removeItem(TOKEN_KEY);
+    setStatus(next ? "Token saved for this browser session" : "Token cleared");
+  };
+
+  const downloadExport = async () => {
+    if (authRequired && !token) {
+      setStatus("Enter the annotation token to export.");
+      return;
+    }
+    try {
+      const res = await fetch("/api/export", { headers: authHeaders(token) });
+      if (!res.ok) {
+        const data = await res.json().catch(() => ({}));
+        throw new Error((data as { error?: string }).error || res.statusText);
+      }
+      const blob = await res.blob();
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = "reddit_for_annotation.csv";
+      a.click();
+      URL.revokeObjectURL(url);
+      setStatus("Export downloaded");
+    } catch (err) {
+      setStatus(String(err instanceof Error ? err.message : err));
     }
   };
 
@@ -204,6 +310,10 @@ export default function Annotator() {
     const onKey = (ev: KeyboardEvent) => {
       const tag = (ev.target as HTMLElement | null)?.tagName || "";
       if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
+      if (guideOpen) {
+        if (ev.key === "Escape") setGuideOpen(false);
+        return;
+      }
       if (ev.key === "1") applyLabel("positive");
       else if (ev.key === "2") applyLabel("neutral");
       else if (ev.key === "3") applyLabel("negative");
@@ -218,7 +328,7 @@ export default function Annotator() {
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [currentId, role, filter, busy, record]);
+  }, [currentId, role, filter, busy, record, guideOpen, token, authRequired]);
 
   const onTouchStart = (ev: React.TouchEvent) => {
     touchStartX.current = ev.changedTouches[0]?.clientX ?? null;
@@ -226,7 +336,7 @@ export default function Annotator() {
   const onTouchEnd = (ev: React.TouchEvent) => {
     const start = touchStartX.current;
     touchStartX.current = null;
-    if (start == null) return;
+    if (start == null || guideOpen) return;
     const end = ev.changedTouches[0]?.clientX ?? start;
     const delta = end - start;
     if (Math.abs(delta) < 70) return;
@@ -248,6 +358,36 @@ export default function Annotator() {
         </p>
       </header>
 
+      {authRequired ? (
+        <div
+          className="mb-3 rounded-xl border px-3 py-2"
+          style={{ borderColor: "var(--line)", background: "rgba(255,255,255,0.65)" }}
+        >
+          <label className="flex flex-col gap-1 text-xs font-medium" style={{ color: "var(--ink-soft)" }}>
+            Annotation token
+            <div className="flex gap-2">
+              <input
+                type="password"
+                className="min-w-0 flex-1 rounded-xl border px-3 py-2 text-sm"
+                style={{ borderColor: "var(--line)" }}
+                value={tokenDraft}
+                onChange={(e) => setTokenDraft(e.target.value)}
+                placeholder="Required to save / export"
+                autoComplete="off"
+              />
+              <button
+                type="button"
+                className="rounded-xl border px-3 py-2 text-sm"
+                style={{ borderColor: "var(--line)" }}
+                onClick={saveToken}
+              >
+                Save
+              </button>
+            </div>
+          </label>
+        </div>
+      ) : null}
+
       <div className="mb-3 grid grid-cols-2 gap-2">
         <label className="flex flex-col gap-1 text-xs font-medium" style={{ color: "var(--ink-soft)" }}>
           Annotator
@@ -255,6 +395,7 @@ export default function Annotator() {
             className="rounded-xl border px-3 py-2.5 text-sm"
             style={{ borderColor: "var(--line)", background: "rgba(255,255,255,0.7)" }}
             value={role}
+            disabled={busy}
             onChange={(e) => setRole(e.target.value as Role)}
           >
             <option value="a">Annotator A</option>
@@ -268,6 +409,7 @@ export default function Annotator() {
             className="rounded-xl border px-3 py-2.5 text-sm"
             style={{ borderColor: "var(--line)", background: "rgba(255,255,255,0.7)" }}
             value={filter}
+            disabled={busy}
             onChange={(e) => setFilter(e.target.value)}
           >
             <option value="unlabeled">Unlabeled for me</option>
@@ -287,7 +429,7 @@ export default function Annotator() {
             ? `B ${stats?.annotator_b_done ?? "—"}/${stats?.total ?? "—"}`
             : role === "a"
               ? `A ${stats?.annotator_a_done ?? "—"}/${stats?.total ?? "—"}`
-              : `n ${stats?.total ?? "—"}`}
+              : `Adj pending ${stats?.pending_adjudication ?? "—"}`}
           {" · "}
           {progressPct}%
         </span>
@@ -416,9 +558,9 @@ export default function Annotator() {
         <button type="button" className="underline" onClick={() => setGuideOpen(true)}>
           Guide
         </button>
-        <a className="underline" href="/api/export">
+        <button type="button" className="underline" onClick={() => downloadExport()}>
           Export CSV
-        </a>
+        </button>
         {stats?.storage ? (
           <span style={{ fontFamily: "var(--font-mono)" }}>{stats.storage}</span>
         ) : null}

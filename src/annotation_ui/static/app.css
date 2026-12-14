@@ -222,7 +222,7 @@ kbd {
   color: var(--ink);
 }
 
-.suggest {
+.suggest:not([hidden]) {
   display: flex;
   flex-wrap: wrap;
   align-items: center;

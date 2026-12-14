@@ -79,6 +79,14 @@ class AnnotationStore:
         adjudicated = sum(
             1 for r in self.rows if r.get("adjudicated_label") in VALID_LABELS
         )
+        pending_adjudication = sum(
+            1
+            for r in self.rows
+            if r.get("annotator_a") in VALID_LABELS
+            and r.get("annotator_b") in VALID_LABELS
+            and r["annotator_a"] != r["annotator_b"]
+            and r.get("adjudicated_label") not in VALID_LABELS
+        )
         return {
             "total": total,
             "annotator_a_done": a_done,
@@ -88,9 +96,7 @@ class AnnotationStore:
             "adjudicated": adjudicated,
             "pending_a": total - a_done,
             "pending_b": total - b_done,
-            "pending_adjudication": disagree - adjudicated
-            if disagree >= adjudicated
-            else 0,
+            "pending_adjudication": pending_adjudication,
         }
 
     def _matches_filter(

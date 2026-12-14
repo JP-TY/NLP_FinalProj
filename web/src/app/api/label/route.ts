@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import { requireAnnotationToken } from "@/lib/auth";
 import { VALID_LABELS, isRole } from "@/lib/schema";
 import {
   KeyError,
@@ -13,6 +14,11 @@ export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
 export async function POST(req: NextRequest) {
+  const auth = requireAnnotationToken(req);
+  if (!auth.ok) {
+    return NextResponse.json({ error: auth.error }, { status: auth.status });
+  }
+
   const data = (await req.json().catch(() => ({}))) as {
     id?: string;
     role?: string;

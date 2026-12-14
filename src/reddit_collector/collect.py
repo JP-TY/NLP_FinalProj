@@ -212,8 +212,6 @@ def collect(
                     )
                     if sub_record and sub_record["id"] not in written_record_ids:
                         batch.append(sub_record)
-                        written_record_ids.add(sub_record["id"])
-                        stats.submissions_written += 1
                     else:
                         stats.submissions_skipped += 1
 
@@ -231,16 +229,26 @@ def collect(
                         if rec is None:
                             stats.comments_skipped += 1
                             continue
-                        if rec["id"] in written_record_ids:
+                        if rec["id"] in written_record_ids or any(
+                            b["id"] == rec["id"] for b in batch
+                        ):
                             stats.comments_skipped += 1
                             continue
                         batch.append(rec)
-                        written_record_ids.add(rec["id"])
-                        stats.comments_written += 1
-                        if stats.total_written >= target_records:
+                        if stats.total_written + len(batch) >= target_records:
                             break
 
-                    _append_jsonl(jsonl_path, batch)
+                    if batch:
+                        _append_jsonl(jsonl_path, batch)
+                        for rec in batch:
+                            rid = rec["id"]
+                            if rid in written_record_ids:
+                                continue
+                            written_record_ids.add(rid)
+                            if rec.get("record_type") == "submission":
+                                stats.submissions_written += 1
+                            else:
+                                stats.comments_written += 1
                     seen_submission_ids.add(submission.id)
 
                 except Exception as exc:  # noqa: BLE001

@@ -5,6 +5,9 @@
     currentId: null,
     record: null,
   };
+  let opChain = Promise.resolve();
+  let queueGen = 0;
+  let busy = false;
 
   const els = {
     role: document.getElementById("role"),
@@ -102,17 +105,20 @@
     }
   }
 
-  async function loadRecord(id) {
+  async function loadRecord(id, gen) {
     const data = await api(
       `/api/record/${encodeURIComponent(id)}?role=${state.role}&filter=${state.filter}`
     );
+    if (gen !== queueGen) return;
     renderRecord(data.record, data.position);
   }
 
-  async function loadFirst() {
+  async function loadFirst(gen) {
+    const mine = gen == null ? ++queueGen : gen;
     const nav = await api(
       `/api/navigate?role=${state.role}&filter=${state.filter}&direction=1`
     );
+    if (mine !== queueGen) return;
     if (!nav.id) {
       state.currentId = null;
       state.record = null;
@@ -124,7 +130,20 @@
       return;
     }
     els.postText.classList.remove("empty-state");
-    await loadRecord(nav.id);
+    await loadRecord(nav.id, mine);
+  }
+
+  function enqueue(fn) {
+    opChain = opChain.then(async () => {
+      if (busy) return;
+      busy = true;
+      try {
+        await fn();
+      } finally {
+        busy = false;
+      }
+    }).catch((err) => setStatus(String(err.message || err)));
+    return opChain;
   }
 
   async function refreshStats() {
@@ -132,10 +151,11 @@
     renderStats(stats);
   }
 
-  async function applyLabel(label, { advance = true } = {}) {
-    if (!state.currentId) return;
-    setStatus("Saving…");
-    try {
+  function applyLabel(label, { advance = true } = {}) {
+    return enqueue(async () => {
+      if (!state.currentId) return;
+      const gen = queueGen;
+      setStatus("Saving…");
       const data = await api("/api/label", {
         method: "POST",
         body: JSON.stringify({
@@ -146,13 +166,14 @@
           filter: state.filter,
         }),
       });
+      if (gen !== queueGen) return;
       renderStats(data.stats);
       setStatus(label ? `Saved ${label}` : "Cleared");
       if (advance) {
         if (data.next_id) {
-          await loadRecord(data.next_id);
+          await loadRecord(data.next_id, gen);
         } else {
-          await loadFirst();
+          await loadFirst(gen);
           setStatus(label ? `Saved ${label} · queue finished` : "Cleared · queue finished");
         }
       } else if (data.record) {
@@ -160,25 +181,27 @@
         const pos = await api(
           `/api/record/${encodeURIComponent(state.currentId)}?role=${state.role}&filter=${state.filter}`
         );
-        renderRecord(pos.record, pos.position);
+        if (gen === queueGen) renderRecord(pos.record, pos.position);
       }
-    } catch (err) {
-      setStatus(String(err.message || err));
-    }
+    });
   }
 
-  async function navigate(direction) {
-    if (!state.currentId && direction < 0) return;
-    const nav = await api(
-      `/api/navigate?role=${state.role}&filter=${state.filter}&current=${encodeURIComponent(
-        state.currentId || ""
-      )}&direction=${direction}`
-    );
-    if (!nav.id) {
-      setStatus(direction > 0 ? "End of queue" : "Start of queue");
-      return;
-    }
-    await loadRecord(nav.id);
+  function navigate(direction) {
+    return enqueue(async () => {
+      if (!state.currentId && direction < 0) return;
+      const gen = queueGen;
+      const nav = await api(
+        `/api/navigate?role=${state.role}&filter=${state.filter}&current=${encodeURIComponent(
+          state.currentId || ""
+        )}&direction=${direction}`
+      );
+      if (gen !== queueGen) return;
+      if (!nav.id) {
+        setStatus(direction > 0 ? "End of queue" : "Start of queue");
+        return;
+      }
+      await loadRecord(nav.id, gen);
+    });
   }
 
   document.querySelectorAll(".label-btn").forEach((btn) => {
@@ -194,13 +217,19 @@
     els.guide.showModal()
   );
 
-  els.role.addEventListener("change", async () => {
+  els.role.addEventListener("change", () => {
     state.role = els.role.value;
-    await loadFirst();
+    enqueue(async () => {
+      ++queueGen;
+      await loadFirst(queueGen);
+    });
   });
-  els.filter.addEventListener("change", async () => {
+  els.filter.addEventListener("change", () => {
     state.filter = els.filter.value;
-    await loadFirst();
+    enqueue(async () => {
+      ++queueGen;
+      await loadFirst(queueGen);
+    });
   });
 
   window.addEventListener("keydown", (ev) => {
@@ -217,7 +246,8 @@
     else if (ev.key === "?") els.guide.showModal();
   });
 
-  Promise.all([refreshStats(), loadFirst()]).catch((err) => {
-    setStatus(String(err.message || err));
+  enqueue(async () => {
+    await refreshStats();
+    await loadFirst(queueGen);
   });
 })();

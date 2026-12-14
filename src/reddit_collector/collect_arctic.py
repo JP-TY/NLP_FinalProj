@@ -19,6 +19,30 @@ from .collect import (
 )
 from .schema import comment_to_record, submission_to_record
 
+def _commit_batch(
+    *,
+    batch: list[dict[str, Any]],
+    written_record_ids: set[str],
+    stats: CollectorStats,
+    jsonl_path: Path,
+    seen_submission_ids: set[str],
+    submission_id: str,
+) -> None:
+    """Persist first, then count IDs toward quotas/seen sets."""
+    if batch:
+        _append_jsonl(jsonl_path, batch)
+        for rec in batch:
+            rid = rec["id"]
+            if rid in written_record_ids:
+                continue
+            written_record_ids.add(rid)
+            if rec.get("record_type") == "submission":
+                stats.submissions_written += 1
+            else:
+                stats.comments_written += 1
+    seen_submission_ids.add(submission_id)
+
+
 
 def _parse_date(value: str | None, *, default: datetime) -> datetime:
     if not value:
@@ -256,49 +280,120 @@ def collect_arctic(
         base_url=base_url,
     )
 
-    # Build candidate submission ids: seeds first, then filtered window scans
-    candidate_ids: list[str] = []
+    # Process seeds first, then window matches incrementally until target_records.
     query_matched_by_id: dict[str, str] = {}
+    arctic_candidates = 0
+
+    def process_submission(pid: str, qmatch: str) -> None:
+        nonlocal submissions_processed, arctic_candidates
+        if stats.total_written >= target_records:
+            return
+        if max_submissions is not None and submissions_processed >= max_submissions:
+            return
+        if pid in seen_submission_ids:
+            stats.submissions_skipped += 1
+            return
+
+        batch: list[dict[str, Any]] = []
+        try:
+            post = fetch_post_by_id(client, pid)
+            if not post:
+                stats.submissions_skipped += 1
+                return
+
+            sub_rec = submission_to_record(post, query_matched=qmatch)
+            if sub_rec and sub_rec["id"] not in written_record_ids:
+                batch.append(sub_rec)
+            else:
+                stats.submissions_skipped += 1
+
+            comments = fetch_comment_tree(client, pid, limit=tree_limit)
+            for comment in comments:
+                if stats.total_written + len(batch) >= target_records:
+                    break
+                rec = comment_to_record(
+                    comment,
+                    thread_id=pid,
+                    query_matched=qmatch,
+                )
+                if rec is None or rec["id"] in written_record_ids:
+                    stats.comments_skipped += 1
+                    continue
+                if any(b["id"] == rec["id"] for b in batch):
+                    stats.comments_skipped += 1
+                    continue
+                batch.append(rec)
+
+            _commit_batch(
+                batch=batch,
+                written_record_ids=written_record_ids,
+                stats=stats,
+                jsonl_path=jsonl_path,
+                seen_submission_ids=seen_submission_ids,
+                submission_id=pid,
+            )
+        except ArcticShiftError as exc:
+            stats.errors.append(f"submission {pid}: {exc}")
+        except Exception as exc:  # noqa: BLE001
+            stats.errors.append(f"submission {pid}: {exc}")
+        finally:
+            submissions_processed += 1
+            if submissions_processed % 5 == 0:
+                _save_seen_ids(seen_path, seen_submission_ids)
 
     already_seen_seeds = [sid for sid in seed_ids if sid in seen_submission_ids]
-    for sid in seed_ids:
-        if sid not in seen_submission_ids and sid not in query_matched_by_id:
-            candidate_ids.append(sid)
-            query_matched_by_id[sid] = "seed_submission_ids"
-
     if already_seen_seeds:
         print(
             f"Skipping {len(already_seen_seeds)} already-collected seed(s) "
             f"listed in {seen_path.name}: {already_seen_seeds}"
         )
 
-    # Smoke tests: use unseen seeds only when they already satisfy the quota.
-    # Otherwise fall through to date-window scanning for new threads.
-    candidate_budget = (
-        max(max_submissions * 3, max_submissions) if max_submissions is not None else None
-    )
+    seed_candidates = [sid for sid in seed_ids if sid not in seen_submission_ids]
+    for sid in seed_candidates:
+        query_matched_by_id[sid] = "seed_submission_ids"
+
     have_enough_seeds = (
-        max_submissions is not None and len(candidate_ids) >= max_submissions
+        max_submissions is not None and len(seed_candidates) >= max_submissions
     )
-    skip_scan = have_enough_seeds
+    if have_enough_seeds:
+        seed_candidates = seed_candidates[:max_submissions]
+        print(
+            f"Using {len(seed_candidates)} unseen seed submission(s); "
+            "skipping date-window scan for this run"
+        )
 
-    if not skip_scan:
-        if max_submissions is not None and seed_ids and not candidate_ids:
-            print(
-                "No unseen seeds left; scanning recent date windows for new threads. "
-                f"Delete {seen_path} if you want to re-fetch old seeds."
-            )
-        # Prefer recent windows first (impeachment discourse is current)
-        windows = list(_iter_windows(start, end, window_days))
-        windows.reverse()
+    pbar = tqdm(desc="submissions", unit="post")
+    try:
+        for sid in seed_candidates:
+            if stats.total_written >= target_records:
+                break
+            if max_submissions is not None and submissions_processed >= max_submissions:
+                break
+            arctic_candidates += 1
+            process_submission(sid, query_matched_by_id[sid])
+            pbar.update(1)
 
-        pbar_scan = tqdm(desc="scan windows", unit="win")
-        try:
+        skip_scan = have_enough_seeds or stats.total_written >= target_records
+        if max_submissions is not None and submissions_processed >= max_submissions:
+            skip_scan = True
+
+        if not skip_scan:
+            if max_submissions is not None and seed_ids and not seed_candidates:
+                print(
+                    "No unseen seeds left; scanning recent date windows for new threads. "
+                    f"Delete {seen_path} if you want to re-fetch old seeds."
+                )
+            windows = list(_iter_windows(start, end, window_days))
+            windows.reverse()
             for subreddit in subreddits:
-                if candidate_budget is not None and len(candidate_ids) >= candidate_budget:
+                if stats.total_written >= target_records:
+                    break
+                if max_submissions is not None and submissions_processed >= max_submissions:
                     break
                 for win_start, win_end in windows:
-                    if candidate_budget is not None and len(candidate_ids) >= candidate_budget:
+                    if stats.total_written >= target_records:
+                        break
+                    if max_submissions is not None and submissions_processed >= max_submissions:
                         break
                     try:
                         posts = fetch_posts_window(
@@ -312,10 +407,16 @@ def collect_arctic(
                         stats.errors.append(
                             f"window r/{subreddit} {win_start.date()}→{win_end.date()}: {exc}"
                         )
-                        pbar_scan.update(1)
                         continue
 
                     for post in posts:
+                        if stats.total_written >= target_records:
+                            break
+                        if (
+                            max_submissions is not None
+                            and submissions_processed >= max_submissions
+                        ):
+                            break
                         pid = str(post.get("id") or "")
                         if (
                             not pid
@@ -326,78 +427,16 @@ def collect_arctic(
                         blob = f"{post.get('title') or ''}\n{post.get('selftext') or ''}"
                         if not _text_matches(blob, keywords):
                             continue
-                        candidate_ids.append(pid)
                         query_matched_by_id[pid] = f"arctic_filter:{subreddit}"
-                    pbar_scan.update(1)
-        finally:
-            pbar_scan.close()
-    else:
-        print(
-            f"Using {len(candidate_ids)} unseen seed submission(s); "
-            "skipping date-window scan for this run"
-        )
-
-    if max_submissions is not None:
-        candidate_ids = candidate_ids[:max_submissions]
-
-    print(f"Arctic candidates: {len(candidate_ids)} submission(s)")
-
-    pbar = tqdm(total=len(candidate_ids), desc="submissions", unit="post")
-    try:
-        for pid in candidate_ids:
-            if stats.total_written >= target_records:
-                break
-            if pid in seen_submission_ids:
-                stats.submissions_skipped += 1
-                pbar.update(1)
-                continue
-
-            batch: list[dict[str, Any]] = []
-            qmatch = query_matched_by_id.get(pid, "arctic")
-            try:
-                post = fetch_post_by_id(client, pid)
-                if not post:
-                    stats.submissions_skipped += 1
-                    continue
-
-                sub_rec = submission_to_record(post, query_matched=qmatch)
-                if sub_rec and sub_rec["id"] not in written_record_ids:
-                    batch.append(sub_rec)
-                    written_record_ids.add(sub_rec["id"])
-                    stats.submissions_written += 1
-                else:
-                    stats.submissions_skipped += 1
-
-                comments = fetch_comment_tree(client, pid, limit=tree_limit)
-                for comment in comments:
-                    rec = comment_to_record(
-                        comment,
-                        thread_id=pid,
-                        query_matched=qmatch,
-                    )
-                    if rec is None or rec["id"] in written_record_ids:
-                        stats.comments_skipped += 1
-                        continue
-                    batch.append(rec)
-                    written_record_ids.add(rec["id"])
-                    stats.comments_written += 1
-                    if stats.total_written >= target_records:
-                        break
-
-                _append_jsonl(jsonl_path, batch)
-                seen_submission_ids.add(pid)
-            except ArcticShiftError as exc:
-                stats.errors.append(f"submission {pid}: {exc}")
-            except Exception as exc:  # noqa: BLE001
-                stats.errors.append(f"submission {pid}: {exc}")
-            finally:
-                submissions_processed += 1
-                if submissions_processed % 5 == 0:
-                    _save_seen_ids(seen_path, seen_submission_ids)
-                pbar.update(1)
+                        arctic_candidates += 1
+                        process_submission(pid, query_matched_by_id[pid])
+                        pbar.update(1)
     finally:
         pbar.close()
         _save_seen_ids(seen_path, seen_submission_ids)
+
+    print(f"Arctic candidates processed: {arctic_candidates} submission(s)")
+
 
     finished_at = datetime.now(timezone.utc).isoformat()
     _write_manifest(
@@ -406,7 +445,7 @@ def collect_arctic(
             **config,
             "collector_mode": "arctic",
             "http_requests": client.request_count,
-            "arctic_candidates": len(candidate_ids),
+            "arctic_candidates": arctic_candidates,
         },
         stats=stats,
         started_at=started_at,

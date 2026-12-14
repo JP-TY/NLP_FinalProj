@@ -144,8 +144,19 @@ def main(argv: list[str] | None = None) -> int:
                 label, conf, model = "", None, ""
             if label:
                 n_with_suggestion += 1
-            human = existing_human.get(rid, {})
-            if human:
+            existing = existing_human.get(rid, {})
+            # Prefer existing CSV human labels; otherwise keep explicit fields from JSONL.
+            def pick_human(field: str) -> str:
+                if existing.get(field):
+                    return existing[field]
+                src = sug if sug else rec
+                val = src.get(field) or rec.get(field) or ""
+                return str(val).strip()
+
+            annotator_a = pick_human("annotator_a")
+            annotator_b = pick_human("annotator_b")
+            adjudicated = pick_human("adjudicated_label")
+            if existing or annotator_a or annotator_b or adjudicated:
                 n_preserved += 1
             row = {
                 "id": rec.get("id"),
@@ -157,9 +168,9 @@ def main(argv: list[str] | None = None) -> int:
                 "label_suggestion": label,
                 "suggestion_confidence": conf if conf is not None else "",
                 "suggestion_model": model,
-                "annotator_a": human.get("annotator_a", ""),
-                "annotator_b": human.get("annotator_b", ""),
-                "adjudicated_label": human.get("adjudicated_label", ""),
+                "annotator_a": annotator_a,
+                "annotator_b": annotator_b,
+                "adjudicated_label": adjudicated,
             }
             writer.writerow(row)
 
