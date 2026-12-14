@@ -1,6 +1,6 @@
 import { promises as fs } from "fs";
 import path from "path";
-import { put, list } from "@vercel/blob";
+import { get, put } from "@vercel/blob";
 import {
   FIELDNAMES,
   ROLE_FIELDS,
@@ -33,12 +33,11 @@ function hasBlobToken(): boolean {
 async function readOverlay(): Promise<LabelOverlay> {
   if (hasBlobToken()) {
     try {
-      const { blobs } = await list({ prefix: BLOB_PATHNAME, limit: 1 });
-      const hit = blobs.find((b) => b.pathname === BLOB_PATHNAME);
-      if (!hit) return {};
-      const res = await fetch(hit.url, { cache: "no-store" });
-      if (!res.ok) return {};
-      return (await res.json()) as LabelOverlay;
+      const result = await get(BLOB_PATHNAME, { access: "private" });
+      if (!result || result.statusCode !== 200 || !result.stream) return {};
+      const text = await new Response(result.stream).text();
+      if (!text) return {};
+      return JSON.parse(text) as LabelOverlay;
     } catch {
       return {};
     }
@@ -56,7 +55,7 @@ async function writeOverlay(overlay: LabelOverlay): Promise<void> {
   const body = JSON.stringify(overlay);
   if (hasBlobToken()) {
     await put(BLOB_PATHNAME, body, {
-      access: "public",
+      access: "private",
       contentType: "application/json",
       addRandomSuffix: false,
       allowOverwrite: true,
