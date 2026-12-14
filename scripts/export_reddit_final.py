@@ -28,9 +28,6 @@ CSV_FIELDS = [
     "score",
     "text_clean",
     "label",
-    "label_suggestion",
-    "suggestion_confidence",
-    "suggestion_model",
     "platform",
 ]
 
@@ -48,9 +45,6 @@ JSONL_FIELDS = [
     "query_matched",
     "text_raw",
     "text_clean",
-    "label_suggestion",
-    "suggestion_confidence",
-    "suggestion_model",
     "label",
 ]
 
@@ -143,15 +137,6 @@ def main(argv: list[str] | None = None) -> int:
                 "query_matched": base.get("query_matched") or "",
                 "text_raw": base.get("text_raw") or text,
                 "text_clean": text,
-                "label_suggestion": row.get("label_suggestion")
-                or base.get("label_suggestion")
-                or "",
-                "suggestion_confidence": row.get("suggestion_confidence")
-                or base.get("suggestion_confidence")
-                or "",
-                "suggestion_model": row.get("suggestion_model")
-                or base.get("suggestion_model")
-                or "",
                 "label": label,
             }
             final_rows.append(out)
