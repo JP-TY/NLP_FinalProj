@@ -33,7 +33,10 @@ function hasBlobToken(): boolean {
 async function readOverlay(): Promise<LabelOverlay> {
   if (hasBlobToken()) {
     try {
-      const result = await get(BLOB_PATHNAME, { access: "private" });
+      const result = await get(BLOB_PATHNAME, {
+        access: "private",
+        useCache: false,
+      });
       if (!result || result.statusCode !== 200 || !result.stream) return {};
       const text = await new Response(result.stream).text();
       if (!text) return {};
