@@ -17,3 +17,7 @@ web/.next/
 web/.vercel/
 web/data/labels.json
 .vercel/
+
+# Track final Reddit label export
+!data/processed/reddit_final.jsonl
+!data/processed/clean_manifest.json

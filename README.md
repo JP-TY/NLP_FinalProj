@@ -119,6 +119,15 @@ Outputs:
 | `data/processed/reddit_prelabeled.jsonl` | Same + `label_suggestion` (positive/neutral/negative) |
 | `data/annotation/reddit_for_annotation.csv` | Sheet for annotators A/B + adjudication |
 | `data/annotation/LABELING_GUIDE.md` | Tone definitions (not stance) |
+| `data/processed/reddit_final.jsonl` | **Final Reddit export** — `label` = `annotator_a` (Claude Sonnet / agent pass; not waiting on B) |
+| `data/annotation/reddit_final.csv` | Same finals as flat CSV |
+| `data/annotation/reddit_final_laya.csv` | Laya-ready `text,label,thread_id,id` |
+
+Rebuild finals from the filled A column (no re-labeling):
+
+```bash
+.venv/bin/python scripts/export_reddit_final.py
+```
 
 ### Annotation UI
 
