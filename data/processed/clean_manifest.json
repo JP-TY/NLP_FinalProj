@@ -1,0 +1,16 @@
+{
+  "started_at": "2026-12-13T21:19:27.369265+00:00",
+  "input_path": "/home/jpty/NLP_FinalProj/data/raw/reddit/reddit_posts_comments.jsonl",
+  "output_path": "/home/jpty/NLP_FinalProj/data/processed/reddit_cleaned.jsonl",
+  "jaccard_threshold": 0.85,
+  "input_total": 3067,
+  "output_total": 2848,
+  "dropped": 219,
+  "drop_reasons": {
+    "megathread_boilerplate": 2,
+    "too_short": 159,
+    "placeholder_only": 22,
+    "empty_or_deleted": 29,
+    "near_duplicate": 7
+  }
+}

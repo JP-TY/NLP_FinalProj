@@ -1,0 +1,65 @@
+# Reddit collection config for PH-VP-Impeach26
+
+subreddits:
+  - Philippines
+  - CasualPH
+  - NewsPH
+  - PoliticalDiscussion
+
+# Lucene-style search queries (PRAW subreddit.search)
+queries:
+  - '"Sara Duterte" impeach*'
+  - '"Vice President" impeach* Duterte'
+  - '"Senate" "impeachment" Duterte'
+  - '"impeachment court" Duterte'
+  - '"articles of impeachment" Duterte'
+  - '"Sara Duterte" "Senate trial"'
+  - 'impeach* "Sara Duterte"'
+
+search:
+  sort: new
+  time_filter: year
+  # Max submissions returned per (subreddit, query) pair
+  limit_per_query: 100
+
+collection:
+  # Soft target for posts + comments combined (oversample for annotation)
+  target_records: 3000
+  # Expand MoreComments nodes (PRAW mode only); null = expand all
+  replace_more_limit: null
+  # Extra pause between submission comment expansions (PRAW mode)
+  sleep_between_submissions: 0.5
+  ratelimit_seconds: 60
+
+# Public *.json / *.rss style access (--mode json). No OAuth.
+# Keep under 10 requests/minute to avoid IP throttling.
+public_json:
+  max_requests_per_minute: 9
+  base_url: https://www.reddit.com
+
+# Arctic Shift archive API (default CLI --mode arctic). No Reddit OAuth.
+# Keyword search on huge subs times out, so we scan date windows and filter locally.
+arctic_shift:
+  base_url: https://arctic-shift.photon-reddit.com
+  after: "2025-01-01"
+  # before: omit to use "now"
+  window_days: 3
+  page_limit: 100
+  comment_tree_limit: 9999
+  max_requests_per_minute: 12
+  # Optional known megathreads (IDs only, no t3_ prefix)
+  seed_submission_ids:
+    - 1y9nx80
+  keywords:
+    - impeach
+    - impeachment
+    - sara duterte
+    - senate trial
+    - articles of impeachment
+    - impeachment court
+
+output:
+  dir: data/raw/reddit
+  jsonl_name: reddit_posts_comments.jsonl
+  seen_ids_name: seen_ids.json
+  manifest_name: run_manifest.json

@@ -1,0 +1,128 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>PH-VP-Impeach26 Annotator</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,500;9..144,700&family=IBM+Plex+Sans:wght@400;500;600&family=IBM+Plex+Mono:wght@400;500&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="{{ url_for('static', filename='app.css') }}" />
+</head>
+<body>
+  <div class="atmosphere" aria-hidden="true"></div>
+
+  <header class="topbar">
+    <div class="brand">
+      <p class="brand-mark">PH-VP-Impeach26</p>
+      <p class="brand-sub">Tone annotation · not stance</p>
+    </div>
+    <div class="top-stats" id="top-stats">
+      <span data-stat="total">—</span>
+      <span data-stat="a">A —</span>
+      <span data-stat="b">B —</span>
+      <span data-stat="disagree">Δ —</span>
+    </div>
+  </header>
+
+  <main class="shell">
+    <aside class="controls">
+      <label class="field">
+        <span>Role</span>
+        <select id="role">
+          <option value="a">Annotator A</option>
+          <option value="b">Annotator B</option>
+          <option value="adjudicator">Adjudicator</option>
+        </select>
+      </label>
+      <label class="field">
+        <span>Queue</span>
+        <select id="filter">
+          <option value="unlabeled">Unlabeled for me</option>
+          <option value="disagreements">Disagreements</option>
+          <option value="labeled">Already labeled</option>
+          <option value="all">All records</option>
+        </select>
+      </label>
+      <button type="button" class="ghost" id="btn-guide">Guide</button>
+      <p class="hint" id="queue-pos">Queue — / —</p>
+      <ul class="keys">
+        <li><kbd>1</kbd> positive</li>
+        <li><kbd>2</kbd> neutral</li>
+        <li><kbd>3</kbd> negative</li>
+        <li><kbd>←</kbd><kbd>→</kbd> navigate</li>
+        <li><kbd>U</kbd> clear label</li>
+        <li><kbd>?</kbd> guide</li>
+      </ul>
+    </aside>
+
+    <section class="stage" aria-live="polite">
+      <div class="meta-row" id="meta-row">
+        <span id="meta-subreddit">r/—</span>
+        <span id="meta-type">—</span>
+        <span id="meta-score">score —</span>
+        <span id="meta-id" class="mono">id —</span>
+      </div>
+
+      <article class="post-card" id="post-card">
+        <p class="post-text" id="post-text">Loading…</p>
+      </article>
+
+      <div class="suggest" id="suggest" hidden>
+        <span class="suggest-label">LLM hint (not gold)</span>
+        <span id="suggest-value">—</span>
+      </div>
+
+      <div class="human-strip" id="human-strip">
+        <span data-human="a">A: —</span>
+        <span data-human="b">B: —</span>
+        <span data-human="adj">Adj: —</span>
+      </div>
+
+      <div class="actions" role="group" aria-label="Sentiment labels">
+        <button type="button" class="label-btn positive" data-label="positive">
+          <span class="key">1</span> Positive
+        </button>
+        <button type="button" class="label-btn neutral" data-label="neutral">
+          <span class="key">2</span> Neutral
+        </button>
+        <button type="button" class="label-btn negative" data-label="negative">
+          <span class="key">3</span> Negative
+        </button>
+      </div>
+
+      <div class="nav-row">
+        <button type="button" class="ghost" id="btn-prev">← Prev</button>
+        <button type="button" class="ghost" id="btn-skip">Skip →</button>
+        <button type="button" class="ghost danger" id="btn-clear">Clear</button>
+      </div>
+
+      <p class="status" id="status"></p>
+    </section>
+  </main>
+
+  <dialog id="guide-dialog">
+    <form method="dialog" class="guide">
+      <h2>Labeling guide</h2>
+      <p>Labels describe <strong>author tone</strong>, not support for or against impeachment.</p>
+      <dl>
+        <dt class="positive">positive</dt>
+        <dd>Approval, hope, praise, happiness</dd>
+        <dt class="neutral">neutral</dt>
+        <dd>Factual, procedural, or no clear tone</dd>
+        <dt class="negative">negative</dt>
+        <dd>Anger, disgust, criticism, sadness</dd>
+      </dl>
+      <ul>
+        <li>Sarcasm → implied tone (often negative)</li>
+        <li>Logistics questions → usually neutral</li>
+        <li>Mixed tone → dominant affect</li>
+        <li>Ignore the LLM hint unless you agree after reading</li>
+      </ul>
+      <button type="submit" class="ghost">Close</button>
+    </form>
+  </dialog>
+
+  <script src="{{ url_for('static', filename='app.js') }}"></script>
+</body>
+</html>
